@@ -22,6 +22,14 @@ from jsonschema.validators import (
     Draft202012Validator,
     validate,
 )
+from jsonschema.formal_verification import (
+    FormalVerificationEngine,
+    SymbolicState,
+    ConstraintType,
+    analyze_schema_consistency,
+    analyze_schema_equivalence,
+    validate_schema_rules,
+)
 
 
 def __getattr__(name):
