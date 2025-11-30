@@ -29,6 +29,7 @@ from jsonschema import (
     _typing,
     _utils,
     exceptions,
+    _rulechain,
 )
 
 if TYPE_CHECKING:
@@ -624,6 +625,7 @@ Draft3Validator = create(
         "properties": _legacy_keywords.properties_draft3,
         "type": _legacy_keywords.type_draft3,
         "uniqueItems": _keywords.uniqueItems,
+        "$ruleChain": _rulechain.rule_chain,
     },
     type_checker=_types.draft3_type_checker,
     format_checker=_format.draft3_format_checker,
@@ -663,6 +665,8 @@ Draft4Validator = create(
         "required": _keywords.required,
         "type": _keywords.type,
         "uniqueItems": _keywords.uniqueItems,
+        "$ruleChain": _rulechain.rule_chain,
+        "$ruleChain": _rulechain.rule_chain,
     },
     type_checker=_types.draft4_type_checker,
     format_checker=_format.draft4_format_checker,
@@ -752,6 +756,7 @@ Draft7Validator = create(
         "required": _keywords.required,
         "type": _keywords.type,
         "uniqueItems": _keywords.uniqueItems,
+        "$ruleChain": _rulechain.rule_chain,
     },
     type_checker=_types.draft7_type_checker,
     format_checker=_format.draft7_format_checker,
@@ -850,6 +855,7 @@ Draft202012Validator = create(
         "unevaluatedItems": _keywords.unevaluatedItems,
         "unevaluatedProperties": _keywords.unevaluatedProperties,
         "uniqueItems": _keywords.uniqueItems,
+        "$ruleChain": _rulechain.rule_chain,
     },
     type_checker=_types.draft202012_type_checker,
     format_checker=_format.draft202012_format_checker,
