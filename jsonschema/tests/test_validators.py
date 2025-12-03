@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import warnings
 
 from attrs import define, field
@@ -2541,6 +2542,143 @@ class TestRefResolver(TestCase):
             (False, True),
         )
 
+    def test_enhanced_exceptions_network_timeout(self):
+        import requests
+        original_requests = requests
+        try:
+            class MockTimeout(Exception):
+                pass
+            
+            class MockResponse:
+                def json(self):
+                    return {}
+            
+            class MockSession:
+                def get(self, *args, **kwargs):
+                    raise MockTimeout("Timed out")
+            
+            sys.modules["requests"] = type("MockRequests", (object,), {"get": MockSession().get, "exceptions": type("MockExceptions", (object,), {"Timeout": MockTimeout, "ConnectionError": Exception, "InvalidURL": Exception})})
+            
+            resolver = validators._RefResolver("", {})
+            with self.assertRaises(exceptions.NetworkTimeoutError):
+                with resolver.resolving("http://example.com/nonexistent"):
+                    pass
+        finally:
+            sys.modules["requests"] = original_requests
+
+    def test_enhanced_exceptions_invalid_uri(self):
+        import requests
+        original_requests = requests
+        try:
+            class MockInvalidURL(Exception):
+                pass
+            
+            class MockSession:
+                def get(self, *args, **kwargs):
+                    raise MockInvalidURL("Invalid URL")
+            
+            sys.modules["requests"] = type("MockRequests", (object,), {"get": MockSession().get, "exceptions": type("MockExceptions", (object,), {"Timeout": Exception, "ConnectionError": Exception, "InvalidURL": MockInvalidURL})})
+            
+            resolver = validators._RefResolver("", {})
+            with self.assertRaises(exceptions.InvalidURISyntaxError):
+                with resolver.resolving("http://[invalid:uri]"):
+                    pass
+        finally:
+            sys.modules["requests"] = original_requests
+
+    def test_enhanced_exceptions_permission_denied(self):
+        import requests
+        original_requests = requests
+        try:
+            class MockResponse:
+                def __init__(self):
+                    self.status_code = 403
+                    self.headers = {}
+                    
+                def json(self):
+                    return {}
+                
+                def raise_for_status(self):
+                    raise requests.exceptions.HTTPError("403 Forbidden")
+            
+            class MockSession:
+                def get(self, *args, **kwargs):
+                    return MockResponse()
+            
+            sys.modules["requests"] = type("MockRequests", (object,), {"get": MockSession().get, "exceptions": type("MockExceptions", (object,), {"Timeout": Exception, "ConnectionError": Exception, "InvalidURL": Exception, "HTTPError": Exception})})
+            
+            resolver = validators._RefResolver("", {})
+            with self.assertRaises(exceptions.PermissionDeniedError):
+                with resolver.resolving("http://example.com/forbidden"):
+                    pass
+        finally:
+            sys.modules["requests"] = original_requests
+
+    def test_retry_mechanism(self):
+        call_count = 0
+        
+        def failing_handler(url):
+            nonlocal call_count
+            call_count += 1
+            if call_count < 3:
+                raise exceptions.ServerError("500 Server Error")
+            return {"foo": "bar"}
+        
+        resolver = validators._RefResolver(
+            "", {}, handlers={"test": failing_handler},
+            retry_enabled=True, retry_max_attempts=3
+        )
+        
+        with resolver.resolving("test://example.com") as resolved:
+            self.assertEqual(resolved, {"foo": "bar"})
+        self.assertEqual(call_count, 3)
+
+    def test_cache_management_interface(self):
+        resolver = validators._RefResolver(
+            "", {}, cache_remote=True, cache_max_size=100, cache_ttl=3600
+        )
+        
+        # Add something to cache
+        resolver._cache["test://example.com"] = {"foo": "bar"}
+        resolver._cache_metadata["test://example.com"] = {"timestamp": time.time()}
+        
+        # Check cache status
+        status = resolver.get_cache_status()
+        self.assertEqual(status["total_entries"], 1)
+        
+        # Clear specific cache entry
+        resolver.clear_cache("test://example.com")
+        self.assertEqual(len(resolver._cache), 0)
+        
+        # Add multiple entries and clear all
+        resolver._cache["test1"] = {"a": 1}
+        resolver._cache["test2"] = {"b": 2}
+        resolver.clear_cache()
+        self.assertEqual(len(resolver._cache), 0)
+
+    def test_custom_error_handler(self):
+        error_called = False
+        last_error = None
+        
+        def custom_handler(error):
+            nonlocal error_called, last_error
+            error_called = True
+            last_error = error
+        
+        def failing_handler(url):
+            raise exceptions.NetworkTimeoutError("Timeout")
+        
+        resolver = validators._RefResolver(
+            "", {}, handlers={"test": failing_handler},
+            error_handler=custom_handler
+        )
+        
+        with self.assertRaises(exceptions.NetworkTimeoutError):
+            with resolver.resolving("test://example.com"):
+                pass
+        
+        self.assertTrue(error_called)
+        self.assertIsInstance(last_error, exceptions.NetworkTimeoutError)
 
 
 def sorted_errors(errors):
