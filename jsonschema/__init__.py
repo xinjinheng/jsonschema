@@ -12,7 +12,19 @@ import warnings
 
 from jsonschema._format import FormatChecker
 from jsonschema._types import TypeChecker
-from jsonschema.exceptions import SchemaError, ValidationError
+from jsonschema.exceptions import (
+    SchemaError,
+    ValidationError,
+    ReferenceResolutionError,
+    NetworkTimeoutError,
+    InvalidURISyntaxError,
+    PermissionDeniedError,
+    ResourceNotFoundError,
+    ServerError,
+    ConnectionError,
+    UnsupportedProtocolError,
+)
+from jsonschema.ref_resolver import EnhancedReferenceResolver, ReferenceResolverConfig, global_resolver
 from jsonschema.validators import (
     Draft3Validator,
     Draft4Validator,
