@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from pprint import pformat
 from textwrap import dedent, indent
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, Sequence, Mapping
 import heapq
 import re
 import warnings
@@ -27,6 +27,141 @@ STRONG_MATCHES: frozenset[str] = frozenset()
 _JSON_PATH_COMPATIBLE_PROPERTY_PATTERN = re.compile("^[a-zA-Z][a-zA-Z0-9_]*$")
 
 _unset = _utils.Unset()
+
+
+# Enhanced Reference Resolution Exceptions
+class ReferenceResolutionError(Exception):
+    """
+    Base exception for all reference resolution errors.
+    
+    This exception serves as a base class for more specific reference
+    resolution errors, providing common context information.
+    """
+    
+    def __init__(
+        self,
+        message: str,
+        ref: Optional[str] = None,
+        ref_chain: Optional[Sequence[str]] = None,
+        attempted_paths: Optional[Sequence[str]] = None,
+        response_code: Optional[int] = None,
+        cause: Optional[Exception] = None,
+    ) -> None:
+        super().__init__(message)
+        self.ref = ref
+        self.ref_chain = ref_chain or []
+        self.attempted_paths = attempted_paths or []
+        self.response_code = response_code
+        self.cause = cause
+        
+    def __str__(self) -> str:
+        parts = [self.args[0]]
+        if self.ref:
+            parts.append(f"Reference: {self.ref}")
+        if self.ref_chain:
+            parts.append(f"Reference chain: {' -> '.join(self.ref_chain)}")
+        if self.attempted_paths:
+            parts.append(f"Attempted paths: {', '.join(self.attempted_paths)}")
+        if self.response_code:
+            parts.append(f"Response code: {self.response_code}")
+        
+        return ", ".join(parts)
+
+
+class NetworkTimeoutError(ReferenceResolutionError):
+    """
+    Timeout occurred while trying to resolve a remote reference.
+    
+    This exception is raised when a network request for a remote schema
+    times out after the configured number of attempts.
+    """
+    
+    def __init__(self, message: str, ref: Optional[str] = None, ref_chain: Optional[Sequence[str]] = None, attempted_paths: Optional[Sequence[str]] = None, cause: Optional[Exception] = None) -> None:
+        super().__init__(message, ref, ref_chain, attempted_paths, cause=cause)
+
+
+class InvalidURISyntaxError(ReferenceResolutionError):
+    """
+    The URI used for the reference has invalid syntax.
+    
+    This exception is raised when the provided URI does not conform to
+    the RFC standards for URI syntax.
+    """
+    
+    def __init__(self, message: str, ref: Optional[str] = None, ref_chain: Optional[Sequence[str]] = None, attempted_paths: Optional[Sequence[str]] = None, cause: Optional[Exception] = None) -> None:
+        super().__init__(message, ref, ref_chain, attempted_paths, cause=cause)
+
+
+class PermissionDeniedError(ReferenceResolutionError):
+    """
+    Permission was denied when trying to access the referenced resource.
+    
+    This exception is raised when the remote server returns a 401
+    (Unauthorized) or 403 (Forbidden) response code.
+    """
+    
+    def __init__(self, message: str, ref: Optional[str] = None, ref_chain: Optional[Sequence[str]] = None, attempted_paths: Optional[Sequence[str]] = None, response_code: Optional[int] = None, cause: Optional[Exception] = None) -> None:
+        super().__init__(message, ref, ref_chain, attempted_paths, response_code, cause)
+
+
+class ResourceNotFoundError(ReferenceResolutionError):
+    """
+    The referenced resource could not be found.
+    
+    This exception is raised when the remote server returns a 404
+    (Not Found) response code.
+    """
+    
+    def __init__(self, message: str, ref: Optional[str] = None, ref_chain: Optional[Sequence[str]] = None, attempted_paths: Optional[Sequence[str]] = None, response_code: Optional[int] = None, cause: Optional[Exception] = None) -> None:
+        super().__init__(message, ref, ref_chain, attempted_paths, response_code, cause)
+
+
+class ServerError(ReferenceResolutionError):
+    """
+    The remote server encountered an error while processing the request.
+    
+    This exception is raised when the remote server returns a 5xx
+    (Server Error) response code.
+    """
+    
+    def __init__(self, message: str, ref: Optional[str] = None, ref_chain: Optional[Sequence[str]] = None, attempted_paths: Optional[Sequence[str]] = None, response_code: Optional[int] = None, cause: Optional[Exception] = None) -> None:
+        super().__init__(message, ref, ref_chain, attempted_paths, response_code, cause)
+
+
+class ConnectionError(ReferenceResolutionError):
+    """
+    Failed to connect to the server hosting the referenced resource.
+    
+    This exception is raised when a network connection to the remote
+    server cannot be established.
+    """
+    
+    def __init__(self, message: str, ref: Optional[str] = None, ref_chain: Optional[Sequence[str]] = None, attempted_paths: Optional[Sequence[str]] = None, cause: Optional[Exception] = None) -> None:
+        super().__init__(message, ref, ref_chain, attempted_paths, cause=cause)
+
+
+class SSLVerificationError(ReferenceResolutionError):
+    """
+    SSL verification failed when trying to access a secure resource.
+    
+    This exception is raised when the SSL certificate of the remote
+    server cannot be verified.
+    """
+    
+    def __init__(self, message: str, ref: Optional[str] = None, ref_chain: Optional[Sequence[str]] = None, attempted_paths: Optional[Sequence[str]] = None, cause: Optional[Exception] = None) -> None:
+        super().__init__(message, ref, ref_chain, attempted_paths, cause=cause)
+
+
+class MalformedSchemaError(ReferenceResolutionError):
+    """
+    The referenced schema is malformed or cannot be parsed.
+    
+    This exception is raised when the retrieved schema content is not
+    valid JSON or does not conform to JSON Schema specifications.
+    """
+    
+    def __init__(self, message: str, ref: Optional[str] = None, ref_chain: Optional[Sequence[str]] = None, attempted_paths: Optional[Sequence[str]] = None, cause: Optional[Exception] = None) -> None:
+        super().__init__(message, ref, ref_chain, attempted_paths, cause=cause)
 
 
 def _pretty(thing: Any, prefix: str):
