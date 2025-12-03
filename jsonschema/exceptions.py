@@ -14,6 +14,63 @@ import warnings
 from attrs import define
 from referencing.exceptions import Unresolvable as _Unresolvable
 
+
+class ReferenceResolutionError(Exception):
+    """Base exception for all reference resolution errors."""
+    
+    def __init__(self, message: str, ref_chain: list[str] = None, 
+                 tried_paths: list[str] = None, response_code: int = None):
+        super().__init__(message)
+        self.message = message
+        self.ref_chain = ref_chain or []
+        self.tried_paths = tried_paths or []
+        self.response_code = response_code
+
+    def __str__(self) -> str:
+        base = self.message
+        if self.ref_chain:
+            base += f"\nReference chain: {self.ref_chain}"
+        if self.tried_paths:
+            base += f"\nTried paths: {self.tried_paths}"
+        if self.response_code is not None:
+            base += f"\nResponse code: {self.response_code}"
+        return base
+
+
+class NetworkTimeoutError(ReferenceResolutionError):
+    """Exception raised when a network timeout occurs during reference resolution."""
+    pass
+
+
+class InvalidURISyntaxError(ReferenceResolutionError):
+    """Exception raised when an invalid URI syntax is encountered."""
+    pass
+
+
+class PermissionDeniedError(ReferenceResolutionError):
+    """Exception raised when permission is denied to access a resource."""
+    pass
+
+
+class ResourceNotFoundError(ReferenceResolutionError):
+    """Exception raised when the requested resource is not found (404)."""
+    pass
+
+
+class ServerError(ReferenceResolutionError):
+    """Exception raised when the server returns a 5xx error."""
+    pass
+
+
+class ConnectionError(ReferenceResolutionError):
+    """Exception raised when a connection to the server cannot be established."""
+    pass
+
+
+class UnsupportedProtocolError(ReferenceResolutionError):
+    """Exception raised when an unsupported protocol is used in the URI."""
+    pass
+
 from jsonschema import _utils
 
 if TYPE_CHECKING:
