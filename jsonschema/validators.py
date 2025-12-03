@@ -146,6 +146,8 @@ def create(
     applicable_validators: _typing.ApplicableValidators = methodcaller(
         "items",
     ),
+    enable_enhanced_resolver: bool = False,
+    resolver_config: Optional[Any] = None,
 ) -> type[Validator]:
     """
     Create a new validator class.
@@ -246,6 +248,9 @@ def create(
             kw_only=True,
             repr=False,
         )
+        _enhanced_resolver = field(default=None, repr=False, kw_only=True)
+        enable_enhanced_resolver = field(default=False, kw_only=True)
+        resolver_config = field(default=None, kw_only=True)
 
         def __init_subclass__(cls):
             warnings.warn(
@@ -280,6 +285,25 @@ def create(
             cls.evolve = evolve
 
         def __attrs_post_init__(self):
+            # 初始化增强型引用解析器
+            if self.enable_enhanced_resolver:
+                try:
+                    from .reference_resolver import EnhancedReferenceResolver, ReferenceResolverConfig
+                    if self.resolver_config is None:
+                        self._enhanced_resolver = EnhancedReferenceResolver()
+                    elif isinstance(self.resolver_config, ReferenceResolverConfig):
+                        self._enhanced_resolver = EnhancedReferenceResolver(self.resolver_config)
+                    else:
+                        self._enhanced_resolver = EnhancedReferenceResolver(ReferenceResolverConfig(**self.resolver_config))
+                except ImportError as e:
+                    warnings.warn(
+                        f"Failed to initialize enhanced reference resolver: {e}. "
+                        "Falling back to default reference resolution.",
+                        ImportWarning,
+                        stacklevel=2,
+                    )
+            
+            # 初始化原始的 resolver
             if self._resolver is None:
                 registry = self._registry
                 if registry is not _REMOTE_WARNING_REGISTRY:
@@ -461,6 +485,16 @@ def create(
                 try:
                     resolved = self._resolver.lookup(ref)
                 except referencing.exceptions.Unresolvable as err:
+                    # 检查是否是远程引用且需要使用增强解析器
+                    if hasattr(self, '_enhanced_resolver') and isinstance(ref, str) and ref.startswith(('http://', 'https://')):
+                        # 使用增强解析器重试远程引用
+                        try:
+                            remote_content = self._enhanced_resolver.resolve_remote_reference(ref)
+                            # 更新 resolver 以包含远程内容
+                            self._resolver = self._resolver.with_document(remote_content)
+                            resolved = self._resolver.lookup(ref)
+                        except exceptions.ReferenceResolutionError as e:
+                            raise e
                     raise exceptions._WrappedReferencingError(err) from err
 
                 return self.descend(
