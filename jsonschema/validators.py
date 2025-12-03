@@ -3,11 +3,14 @@ Creation and extension of validators, with implementations for existing drafts.
 """
 from __future__ import annotations
 
+import time
+import random
+from typing import TYPE_CHECKING, Type, Tuple
+
 from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from functools import lru_cache
 from operator import methodcaller
-from typing import TYPE_CHECKING
 from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 from warnings import warn
 import contextlib
@@ -29,6 +32,11 @@ from jsonschema import (
     _typing,
     _utils,
     exceptions,
+)
+from jsonschema.exceptions import (
+    NetworkTimeoutError, InvalidURISyntaxError, PermissionDeniedError,
+    ResourceNotFoundError, InvalidResponseError, ServerError,
+    UnsupportedSchemeError, CacheMissError, ReferenceResolutionError,
 )
 
 if TYPE_CHECKING:
@@ -896,11 +904,69 @@ class _RefResolver:
             A cache that will be used for caching the results of
             resolved remote URLs.
 
+        retry_enabled (bool):
+
+            Whether to enable retry mechanism for failed remote requests.
+            Defaults to True.
+
+        retry_max_attempts (int):
+
+            Maximum number of retry attempts for failed requests.
+            Defaults to 3.
+
+        retry_initial_interval (float):
+
+            Initial retry interval in seconds for exponential backoff.
+            Defaults to 1.0.
+
+        retry_retry_on_exceptions (Sequence[type[Exception]]):
+
+            List of exception types that should trigger retries.
+            Defaults to network and server errors.
+
+        retry_hook (Callable[[int, Exception, float], None]):
+
+            Hook function called before each retry attempt with attempt number,
+            exception, and next retry delay.
+
+        cache_max_size (int):
+
+            Maximum number of remote references to keep in cache.
+            Defaults to 1024.
+
+        cache_ttl (int):
+
+            Time-to-live for cache entries in seconds.
+            Defaults to 3600 (1 hour).
+
+        cache_use_etag (bool):
+
+            Whether to use ETag headers for cache revalidation.
+            Defaults to True.
+
+        http_headers (dict[str, str]):
+
+            Custom HTTP headers to include in remote requests, useful for
+            authentication or setting custom User-Agent.
+
+        error_handler (Callable[[Exception], None]):
+
+            Custom error handler function called when reference resolution
+            encounters errors.
+
     Attributes:
 
         cache_remote (bool):
 
             Whether remote refs should be cached after first resolution
+
+        _cache (dict[str, Any]):
+
+            Enhanced in-memory cache for remote references with metadata tracking
+
+        _cache_metadata (dict[str, dict[str, Any]]):
+
+            Metadata for cache entries including timestamps and ETags
 
     .. deprecated:: v4.18.0
 
@@ -926,15 +992,48 @@ class _RefResolver:
         handlers=(),
         urljoin_cache=None,
         remote_cache=None,
+        # Enhanced configuration parameters
+        retry_enabled=True,
+        retry_max_attempts=3,
+        retry_initial_interval=1.0,
+        retry_retry_on_exceptions=None,
+        retry_hook=None,
+        cache_max_size=1024,
+        cache_ttl=3600,
+        cache_use_etag=True,
+        http_headers=None,
+        error_handler=None,
     ):
         if urljoin_cache is None:
             urljoin_cache = lru_cache(1024)(urljoin)
         if remote_cache is None:
-            remote_cache = lru_cache(1024)(self.resolve_from_url)
+            remote_cache = lru_cache(cache_max_size)(self.resolve_from_url)
 
         self.referrer = referrer
         self.cache_remote = cache_remote
         self.handlers = dict(handlers)
+
+        # Enhanced retry configuration
+        self.retry_enabled = retry_enabled
+        self.retry_max_attempts = retry_max_attempts
+        self.retry_initial_interval = retry_initial_interval
+        self.retry_retry_on_exceptions = retry_retry_on_exceptions or (
+            NetworkTimeoutError, ServerError
+        )
+        self.retry_hook = retry_hook
+        
+        # Enhanced cache configuration
+        self.cache_max_size = cache_max_size
+        self.cache_ttl = cache_ttl
+        self.cache_use_etag = cache_use_etag
+        self._cache = {}
+        self._cache_metadata = {}
+        
+        # HTTP configuration
+        self.http_headers = http_headers or {}
+        
+        # Error handling
+        self.error_handler = error_handler
 
         self._scopes_stack = [base_uri]
 
@@ -1106,9 +1205,106 @@ class _RefResolver:
 
         return url, self._remote_cache(url)
 
+    def _execute_with_retry(self, func, *args, **kwargs):
+        """
+        Execute a function with exponential backoff retry mechanism.
+        
+        Args:
+            func: The function to execute
+            *args: Arguments to pass to the function
+            **kwargs: Keyword arguments to pass to the function
+            
+        Returns:
+            The result of the function call
+            
+        Raises:
+            The original exception if all retry attempts fail
+        """
+        if not self.retry_enabled:
+            return func(*args, **kwargs)
+        
+        last_exception = None
+        
+        for attempt in range(self.retry_max_attempts):
+            try:
+                result = func(*args, **kwargs)
+                if self.retry_hook is not None:
+                    self.retry_hook(
+                        attempt=attempt + 1,
+                        success=True,
+                        exception=None
+                    )
+                return result
+
+    def clear_cache(self, uri=None):
+        """
+        Clear the reference resolution cache.
+
+        Arguments:
+            uri (str, optional): If provided, clear only the specific URI from cache.
+                If not provided, clear all cached references.
+        """
+        if uri is not None:
+            self._cache.pop(uri, None)
+            self._cache_metadata.pop(uri, None)
+            self.store.pop(uri, None)
+        else:
+            self._cache.clear()
+            self._cache_metadata.clear()
+            for key in list(self.store.keys()):
+                # Only remove remote references from store, not local ones
+                if urlsplit(key).scheme in ["http", "https"]:
+                    self.store.pop(key, None)
+
+    def get_cache_status(self):
+        """
+        Get current cache status and statistics.
+
+        Returns:
+            dict: Cache statistics including total entries, size, and age information.
+        """
+        total_entries = len(self._cache)
+        total_size = sum(len(json.dumps(entry)) for entry in self._cache.values())
+        oldest_entry = min(
+            self._cache_metadata.values(),
+            key=lambda x: x["timestamp"],
+            default=None
+        )
+        
+        return {
+            "total_entries": total_entries,
+            "total_size_bytes": total_size,
+            "max_size": self.cache_max_size,
+            "ttl_seconds": self.cache_ttl,
+            "oldest_entry_age_seconds": (
+                time.time() - oldest_entry["timestamp"] if oldest_entry else 0
+            )
+        }
+            except self.retry_retry_on_exceptions as e:
+                last_exception = e
+                
+                if self.retry_hook is not None:
+                    self.retry_hook(
+                        attempt=attempt + 1,
+                        success=False,
+                        exception=e
+                    )
+                
+                # Exit early if this was the last attempt
+                if attempt >= self.retry_max_attempts - 1:
+                    break
+                
+                # Calculate exponential backoff with jitter
+                delay = self.retry_initial_interval * (2 ** attempt)
+                # Add jitter to avoid thundering herd
+                delay += random.uniform(0, delay * 0.1)
+                time.sleep(delay)
+        
+        raise last_exception
+    
     def resolve_from_url(self, url):
         """
-        Resolve the given URL.
+        Resolve the given URL with enhanced error handling and caching.
         """
         url, fragment = urldefrag(url)
         if not url:
@@ -1118,9 +1314,14 @@ class _RefResolver:
             document = self.store[url]
         except KeyError:
             try:
-                document = self.resolve_remote(url)
+                # Use retry mechanism for remote resolution
+                document = self._execute_with_retry(self.resolve_remote, url)
             except Exception as exc:
-                raise exceptions._RefResolutionError(exc) from exc
+                if self.error_handler is not None:
+                    self.error_handler(exc)
+                if isinstance(exc, ReferenceResolutionError):
+                    raise exc
+                raise _RefResolutionError(exc) from exc
 
         return self.resolve_fragment(document, fragment)
 
@@ -1181,7 +1382,7 @@ class _RefResolver:
 
     def resolve_remote(self, uri):
         """
-        Resolve a remote ``uri``.
+        Resolve a remote ``uri`` with enhanced error handling and caching.
 
         If called directly, does not check the store first, but after
         retrieving the document at the specified URI it will be saved in
@@ -1191,7 +1392,7 @@ class _RefResolver:
 
             If the requests_ library is present, ``jsonschema`` will use it to
             request the remote ``uri``, so that the correct encoding is
-            detected and used.
+            detected and used, and support for HTTP caching headers (ETag).
 
             If it isn't, or if the scheme of the ``uri`` is not ``http`` or
             ``https``, UTF-8 is assumed.
@@ -1216,20 +1417,166 @@ class _RefResolver:
 
         scheme = urlsplit(uri).scheme
 
-        if scheme in self.handlers:
-            result = self.handlers[scheme](uri)
-        elif scheme in ["http", "https"] and requests:
-            # Requests has support for detecting the correct encoding of
-            # json over http
-            result = requests.get(uri).json()
-        else:
-            # Otherwise, pass off to urllib and assume utf-8
-            from urllib.request import urlopen
-            with urlopen(uri) as url:  # noqa: S310
-                result = json.loads(url.read().decode("utf-8"))
+        # Check cache first
+        if self.cache_remote and uri in self._cache:
+            cache_entry = self._cache[uri]
+            cache_meta = self._cache_metadata.get(uri, {})
+            
+            # Check if cache is still valid
+            if time.time() - cache_meta.get("timestamp", 0) < self.cache_ttl:
+                return cache_entry
+        
+        headers = dict(self.http_headers)
+        
+        # Add ETag headers if available and cache is enabled
+        if self.cache_remote and self.cache_use_etag and uri in self._cache_metadata:
+            etag = self._cache_metadata[uri].get("etag")
+            if etag:
+                headers["If-None-Match"] = etag
+
+        try:
+            if scheme in self.handlers:
+                result = self.handlers[scheme](uri)
+                
+            elif scheme in ["http", "https"] and requests:
+                # Requests has support for detecting the correct encoding of
+                # json over http
+                try:
+                    response = requests.get(uri, headers=headers, timeout=10)
+                    
+                    # Handle HTTP errors with appropriate exceptions
+                    if response.status_code == 401 or response.status_code == 403:
+                        raise PermissionDeniedError(
+                            f"Permission denied when accessing {uri}",
+                            response_code=response.status_code,
+                            reference_chain=[uri]
+                        )
+                    elif response.status_code == 404:
+                        raise ResourceNotFoundError(
+                            f"Resource not found at {uri}",
+                            response_code=response.status_code,
+                            reference_chain=[uri]
+                        )
+                    elif 400 <= response.status_code < 500:
+                        raise InvalidResponseError(
+                            f"Client error {response.status_code} when accessing {uri}",
+                            response_code=response.status_code,
+                            reference_chain=[uri]
+                        )
+                    elif 500 <= response.status_code < 600:
+                        raise ServerError(
+                            f"Server error {response.status_code} when accessing {uri}",
+                            response_code=response.status_code,
+                            reference_chain=[uri]
+                        )
+                    
+                    response.raise_for_status()
+                    
+                    # Handle 304 Not Modified
+                    if response.status_code == 304 and uri in self._cache:
+                        return self._cache[uri]
+                    
+                    result = response.json()
+                    
+                    # Update cache metadata
+                    if self.cache_remote and self.cache_use_etag:
+                        etag = response.headers.get("ETag")
+                        if etag:
+                            self._cache_metadata[uri] = {
+                                "etag": etag,
+                                "timestamp": time.time()
+                            }
+                            
+                except requests.exceptions.Timeout:
+                    raise NetworkTimeoutError(
+                        f"Timeout when accessing {uri}",
+                        reference_chain=[uri]
+                    )
+                except requests.exceptions.InvalidURL:
+                    raise InvalidURISyntaxError(
+                        f"Invalid URL syntax: {uri}",
+                        reference_chain=[uri]
+                    )
+                except requests.exceptions.ConnectionError as e:
+                    raise NetworkTimeoutError(
+                        f"Connection error when accessing {uri}: {str(e)}",
+                        reference_chain=[uri]
+                    )
+                except json.JSONDecodeError:
+                    raise InvalidResponseError(
+                        f"Invalid JSON response from {uri}",
+                        reference_chain=[uri]
+                    )
+            
+            else:
+                if scheme not in ["http", "https", "file"]:
+                    raise UnsupportedSchemeError(
+                        f"Unsupported URI scheme {scheme!r} for {uri}",
+                        reference_chain=[uri]
+                    )
+                
+                # Otherwise, pass off to urllib and assume utf-8
+                try:
+                    from urllib.request import urlopen
+                    from urllib.error import HTTPError, URLError
+                    
+                    with urlopen(uri) as url:  # noqa: S310
+                        result = json.loads(url.read().decode("utf-8"))
+                        
+                except HTTPError as e:
+                    if e.code == 401 or e.code == 403:
+                        raise PermissionDeniedError(
+                            f"Permission denied when accessing {uri}",
+                            response_code=e.code,
+                            reference_chain=[uri]
+                        )
+                    elif e.code == 404:
+                        raise ResourceNotFoundError(
+                            f"Resource not found at {uri}",
+                            response_code=e.code,
+                            reference_chain=[uri]
+                        )
+                    elif 500 <= e.code < 600:
+                        raise ServerError(
+                            f"Server error {e.code} when accessing {uri}",
+                            response_code=e.code,
+                            reference_chain=[uri]
+                        )
+                    else:
+                        raise InvalidResponseError(
+                            f"HTTP error {e.code} when accessing {uri}",
+                            response_code=e.code,
+                            reference_chain=[uri]
+                        )
+                except URLError as e:
+                    if "timed out" in str(e):
+                        raise NetworkTimeoutError(
+                            f"Timeout when accessing {uri}",
+                            reference_chain=[uri]
+                        )
+                    raise ReferenceResolutionError(
+                        f"Error accessing {uri}: {str(e)}",
+                        reference_chain=[uri]
+                    )
+                except json.JSONDecodeError:
+                    raise InvalidResponseError(
+                        f"Invalid JSON response from {uri}",
+                        reference_chain=[uri]
+                    )
+
+        except Exception as e:
+            if self.error_handler is not None:
+                self.error_handler(e)
+            raise
 
         if self.cache_remote:
             self.store[uri] = result
+            self._cache[uri] = result
+            if uri not in self._cache_metadata:
+                self._cache_metadata[uri] = {
+                    "timestamp": time.time()
+                }
+                
         return result
 
 

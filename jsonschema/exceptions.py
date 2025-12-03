@@ -298,6 +298,294 @@ class UnknownType(Exception):
         )
 
 
+# Enhanced Reference Resolution Exceptions
+class ReferenceResolutionError(Exception):
+    """
+    Base class for all reference resolution errors.
+
+    This exception class provides structured context about reference resolution
+    failures, including the complete reference chain, attempted paths, response
+    codes, actionable suggestions, and relevant JSON Schema specification links.
+
+    Attributes:
+        reference_chain: List of references that were being resolved
+        attempted_paths: List of paths that were attempted during resolution
+        response_code: HTTP response code if applicable
+        suggestion: Actionable suggestion for fixing the error
+        spec_reference: Link to relevant JSON Schema specification section
+    
+    Example:
+        >>> try:
+        ...     resolver.resolve("http://example.com/invalid-ref.json")
+        ... except ReferenceResolutionError as e:
+        ...     print(f"Reference resolution failed: {e}")
+    """
+
+    def __init__(
+        self,
+        message: str,
+        reference_chain: list[str] | None = None,
+        attempted_paths: list[str] | None = None,
+        response_code: int | None = None,
+        suggestion: str | None = None,
+        spec_reference: str | None = None,
+    ):
+        super().__init__(message)
+        self.reference_chain = reference_chain or []
+        self.attempted_paths = attempted_paths or []
+        self.response_code = response_code
+        self.suggestion = suggestion or "Check your reference URI and ensure it's accessible."
+        self.spec_reference = spec_reference or "https://json-schema.org/draft/2020-12/json-schema-core.html#section-8"
+
+    def __str__(self) -> str:
+        parts = [super().__str__()]
+        
+        if self.reference_chain:
+            parts.append(f"Reference chain: {' -> '.join(self.reference_chain)}")
+        
+        if self.attempted_paths:
+            parts.append(f"Attempted paths: {', '.join(self.attempted_paths)}")
+        
+        if self.response_code is not None:
+            parts.append(f"Response code: {self.response_code}")
+        
+        if self.suggestion:
+            parts.append(f"Suggestion: {self.suggestion}")
+        
+        if self.spec_reference:
+            parts.append(f"Spec reference: {self.spec_reference}")
+        
+        return "\n".join(parts)
+
+
+class NetworkTimeoutError(ReferenceResolutionError):
+    """
+    Raised when a remote reference request times out.
+
+    This error occurs when attempting to resolve a remote reference but the
+    network request takes too long to complete.
+
+    Example:
+        >>> from jsonschema import RefResolver
+        >>> resolver = RefResolver("", {})
+        >>> try:
+        ...     resolver.resolve("http://unreachable.example.com/schema.json")
+        ... except NetworkTimeoutError as e:
+        ...     print(f"Timeout resolving reference: {e}")
+    """
+
+    def __init__(self, message: str, **kwargs):
+        default_suggestion = (
+            "Increase the timeout value or check your network connectivity. "
+            "Consider enabling retry mechanism for transient network issues."
+        )
+        super().__init__(
+            message,
+            suggestion=kwargs.pop("suggestion", default_suggestion),
+            spec_reference="https://json-schema.org/draft/2020-12/json-schema-core.html#section-8.3",
+            **kwargs,
+        )
+
+
+class InvalidURISyntaxError(ReferenceResolutionError):
+    """
+    Raised when a reference URI has invalid syntax.
+
+    This error occurs when the provided reference URI does not conform to
+    RFC 3986 syntax rules.
+
+    Example:
+        >>> from jsonschema import RefResolver
+        >>> resolver = RefResolver("", {})
+        >>> try:
+        ...     resolver.resolve("http://invalid uri space.com/schema.json")
+        ... except InvalidURISyntaxError as e:
+        ...     print(f"Invalid URI: {e}")
+    """
+
+    def __init__(self, message: str, **kwargs):
+        default_suggestion = (
+            "Check the URI for typos, ensure it follows RFC 3986 syntax, "
+            "and verify that all components are properly encoded."
+        )
+        super().__init__(
+            message,
+            suggestion=kwargs.pop("suggestion", default_suggestion),
+            spec_reference="https://json-schema.org/draft/2020-12/json-schema-core.html#section-8.2",
+            **kwargs,
+        )
+
+
+class PermissionDeniedError(ReferenceResolutionError):
+    """
+    Raised when access to a remote reference is denied.
+
+    This error occurs when the server returns a 403 Forbidden response code.
+
+    Example:
+        >>> from jsonschema import RefResolver
+        >>> resolver = RefResolver("", {}, headers={"Authorization": "Bearer invalid_token"})
+        >>> try:
+        ...     resolver.resolve("http://protected.example.com/schema.json")
+        ... except PermissionDeniedError as e:
+        ...     print(f"Access denied: {e}")
+    """
+
+    def __init__(self, message: str, **kwargs):
+        default_suggestion = (
+            "Check if you have the necessary permissions to access the resource. "
+            "You may need to provide authentication credentials via HTTP headers."
+        )
+        super().__init__(
+            message,
+            suggestion=kwargs.pop("suggestion", default_suggestion),
+            spec_reference="https://json-schema.org/draft/2020-12/json-schema-core.html#section-8.3",
+            **kwargs,
+        )
+
+
+class ResourceNotFoundError(ReferenceResolutionError):
+    """
+    Raised when a remote reference resource is not found.
+
+    This error occurs when the server returns a 404 Not Found response code.
+
+    Example:
+        >>> from jsonschema import RefResolver
+        >>> resolver = RefResolver("", {})
+        >>> try:
+        ...     resolver.resolve("http://example.com/non_existent_schema.json")
+        ... except ResourceNotFoundError as e:
+        ...     print(f"Resource not found: {e}")
+    """
+
+    def __init__(self, message: str, **kwargs):
+        default_suggestion = (
+            "Verify that the URI is correct and the resource exists. "
+            "Check for broken links or moved resources."
+        )
+        super().__init__(
+            message,
+            suggestion=kwargs.pop("suggestion", default_suggestion),
+            spec_reference="https://json-schema.org/draft/2020-12/json-schema-core.html#section-8.3",
+            **kwargs,
+        )
+
+
+class InvalidResponseError(ReferenceResolutionError):
+    """
+    Raised when a remote reference returns an invalid response.
+
+    This error occurs when the server returns a non-JSON response or invalid
+    JSON schema.
+
+    Example:
+        >>> from jsonschema import RefResolver
+        >>> resolver = RefResolver("", {})
+        >>> try:
+        ...     resolver.resolve("http://example.com/not_json.txt")
+        ... except InvalidResponseError as e:
+        ...     print(f"Invalid response: {e}")
+    """
+
+    def __init__(self, message: str, **kwargs):
+        default_suggestion = (
+            "Verify that the remote resource returns valid JSON Schema. "
+            "Check for syntax errors or invalid JSON formatting."
+        )
+        super().__init__(
+            message,
+            suggestion=kwargs.pop("suggestion", default_suggestion),
+            spec_reference="https://json-schema.org/draft/2020-12/json-schema-core.html#section-8.3",
+            **kwargs,
+        )
+
+
+class ServerError(ReferenceResolutionError):
+    """
+    Raised when a remote reference returns a server error (5xx status codes).
+
+    This error occurs when the server encounters an internal error while
+    processing the request.
+
+    Example:
+        >>> from jsonschema import RefResolver
+        >>> resolver = RefResolver("", {}, retry_enabled=True)
+        >>> try:
+        ...     resolver.resolve("http://unstable.example.com/schema.json")
+        ... except ServerError as e:
+        ...     print(f"Server error: {e}")
+    """
+
+    def __init__(self, message: str, **kwargs):
+        default_suggestion = (
+            "This is a server-side error. Try again later or contact the server administrator. "
+            "Consider enabling retry mechanism for transient server errors."
+        )
+        super().__init__(
+            message,
+            suggestion=kwargs.pop("suggestion", default_suggestion),
+            spec_reference="https://json-schema.org/draft/2020-12/json-schema-core.html#section-8.3",
+            **kwargs,
+        )
+
+
+class UnsupportedSchemeError(ReferenceResolutionError):
+    """
+    Raised when a reference uses an unsupported URI scheme.
+
+    This error occurs when the URI scheme is not supported by default handlers
+    or no custom handler is registered for it.
+
+    Example:
+        >>> from jsonschema import RefResolver
+        >>> resolver = RefResolver("", {})
+        >>> try:
+        ...     resolver.resolve("ftp://example.com/schema.json")
+        ... except UnsupportedSchemeError as e:
+        ...     print(f"Unsupported scheme: {e}")
+    """
+
+    def __init__(self, message: str, **kwargs):
+        default_suggestion = (
+            "Use a supported scheme (http, https, file) or register a custom handler for this scheme."
+        )
+        super().__init__(
+            message,
+            suggestion=kwargs.pop("suggestion", default_suggestion),
+            spec_reference="https://json-schema.org/draft/2020-12/json-schema-core.html#section-8.2",
+            **kwargs,
+        )
+
+
+class CacheMissError(ReferenceResolutionError):
+    """
+    Raised when a requested resource is not found in cache and cache-only mode is enabled.
+
+    This error occurs when operating in cache-only mode and the requested
+    resource is not available in the local cache.
+
+    Example:
+        >>> from jsonschema import RefResolver
+        >>> resolver = RefResolver("", {}, cache_remote=True)
+        >>> try:
+        ...     resolver.resolve("http://example.com/schema.json", cache_only=True)
+        ... except CacheMissError as e:
+        ...     print(f"Cache miss: {e}")
+    """
+
+    def __init__(self, message: str, **kwargs):
+        default_suggestion = (
+            "Check if the resource was previously cached or disable cache-only mode."
+        )
+        super().__init__(
+            message,
+            suggestion=kwargs.pop("suggestion", default_suggestion),
+            spec_reference="https://json-schema.org/draft/2020-12/json-schema-core.html#section-8.3",
+            **kwargs,
+        )
+
+
 class FormatError(Exception):
     """
     Validating a format failed.
